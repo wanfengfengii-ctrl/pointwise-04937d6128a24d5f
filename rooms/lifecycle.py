@@ -16,13 +16,16 @@ def confirm_open(db, pools, registration):
     return registration
 
 
-def open_room(runtime, room, floor, ceiling, initial):
+def open_room(runtime, room, floor, ceiling, initial, cycle_work=None):
     band = validate_band(floor, ceiling)
     allocation = validate_allocation(initial, band)
+    if cycle_work is not None:
+        if type(cycle_work) is not int or cycle_work <= 0:
+            raise RuleError(400, 'invalid_cycle_work', 'Cycle work must be a positive integer')
     with runtime.transaction(write=True) as db:
         if read_registration(db, room) is None:
             runtime.require_capacity(db, room, allocation)
-        registration = register_room(db, room, band, allocation)
+        registration = register_room(db, room, band, allocation, cycle_work)
     if registration.status == 'open':
         return registration
 

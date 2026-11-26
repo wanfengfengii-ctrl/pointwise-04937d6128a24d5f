@@ -28,6 +28,15 @@ def initialize_segments(db):
     )''')
     db.execute('CREATE INDEX IF NOT EXISTS segments_room_queue ON segments(room, status, sequence)')
     db.execute('CREATE INDEX IF NOT EXISTS segments_room_pool ON segments(room, status, pool)')
+    _ensure_column(db, 'segments', 'due', 'TEXT')
+    _ensure_column(db, 'segments', 'duration', 'TEXT')
+    _ensure_column(db, 'segments', 'start_cycle', 'TEXT')
+
+
+def _ensure_column(db, table, name, declaration):
+    columns = {row[1] for row in db.execute(f'PRAGMA table_info({table})')}
+    if name not in columns:
+        db.execute(f'ALTER TABLE {table} ADD COLUMN {name} {declaration}')
 
 
 def segment_from_row(row):

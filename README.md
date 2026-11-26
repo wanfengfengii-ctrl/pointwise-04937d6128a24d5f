@@ -20,10 +20,11 @@ POST 请求体为 JSON 对象。GET 使用表中的查询参数。标识符区�
 
 | 请求 | 参数 | 成功返回 |
 | --- | --- | --- |
-| `POST /rooms` | `room, floor, ceiling, initial` | `room, floor, ceiling, initial, status`，状态为 `opening` 或 `open` |
+| `POST /rooms` | `room, floor, ceiling, initial`，可选 `cycle_work` | `room, floor, ceiling, initial, status`，状态为 `opening` 或 `open`；周期房另带 `cycle_work` |
 | `GET /rooms` | `room` | 登记和当前开场状态 |
-| `POST /segments` | `room, segment, work` | `room, segment, work, status, pool` |
+| `POST /segments` | `room, segment, work`；周期房为 `room, segment, work, due` | 普通房 `room, segment, work, status, pool`；周期房 `segment, due, status: promised` |
 | `POST /segments/complete` | `segment, pool` | 原片段的 `completed` 状态及原池 |
+| `POST /tick` | `room, cycle` | `started` 和 `completed`，每条含 `segment` 和 `pool` |
 | `GET /demand` | `room, cycle_work` | `waiting_work, suggested_slots, cycle_work` |
 | `POST /switches` | `room, switch_id, target` | `pending` 或 `completed`，完成时带 `allocation` 和 `receipt` |
 | `GET /switches` | `room, switch_id` | 指定请求的状态及原结果 |
@@ -49,3 +50,13 @@ curl -sS 'http://127.0.0.1:8765/handover?room=main'
 每个周期中单槽能处理 `cycle_work` 个工作单位。等待片段工作量之和为 `W`，所需槽位按 `(W + cycle_work - 1) // cycle_work` 向上取整并限制在公布区间。空队列建议保底。估算只读，维护目标由调用方提交。
 
 一场同时办理一次切换。维护期间每笔池端提交后的总槽位都在房间区间内。失答保留原请求，按原参数重试可接着办理。只有两池实际到达目标、旧调额无法再改额后才签回执。完成后，同号同参返回原结果，后续反向切换只改变当前实况。
+
+## 周期接单
+
+`POST /rooms` 可带正整数 `cycle_work` 开启周期房，房间从周期 0 开始。开场续办沿用原登记参数，`cycle_work` 也属于登记身份；省略即普通房，已有房沿原登记。周期房的 `POST /segments` 改收 `due`（房间时钟上的绝对结束边界），时长为 `ceil(work / cycle_work)` 个周期。
+
+承诺以全部未结片段共同可排为准：未开工片段可重排，已开工片段的池和剩余占用固定。规划按池独立求精确的截止期可行排程（`work/schedule.py`）；`work/cycle.py` 在接单和推进前都用它复核。签发成功后同号同参返回原承诺（含已完工片段），同号异参 409。
+
+`POST /tick` 收当前 `cycle`，返回本周期实际开工和在本周期结束边界完工的记录；重复或跳过周期 409 且时钟不动。`POST /segments/complete` 对周期房返回 409。实况暂不可确认时返回 503，不新增承诺也不推进时钟。
+
+调额的每个真实提交（`gate_command`）在周期房上都要先过承诺复核：下一步会破坏任何未结承诺时，切换保留原号待办并返回 202，周期照常推进，条件满足后同号同参续办。提交前失答的迟到命令、提交后失答的已生效额度、以及重开后的重投都按此复核，因而已给出的承诺不会失去可行排程。

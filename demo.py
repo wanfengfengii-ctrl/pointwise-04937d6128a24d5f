@@ -67,6 +67,51 @@ def main():
             raise RuntimeError('Original confirmation and current supply do not reconcile')
         show('handover', current)
 
+    run_cycle_demo()
+
+
+def run_cycle_demo():
+    samples = Path(__file__).resolve().parent / 'samples'
+    program = json.loads((samples / 'cycle.json').read_text(encoding='utf-8'))
+    room = program['opening']['room']
+    with TemporaryDirectory() as directory, LocalService(directory, watch_room=room) as service:
+        show('cycle_opened', require(service.request('/rooms', body=program['opening'])))
+        for item in program['promises']:
+            promised = require(service.request('/segments', body={'room': room, **item}))
+            show('cycle_promised', promised)
+        target = program['maintenance_target']
+        status, pending = service.request('/switches', body={
+            'room': room, 'switch_id': program['maintenance_switch'], 'target': target})
+        if status != 202 or pending['status'] != 'pending':
+            raise RuntimeError(f'The promised deadlines must defer this step: {status} {pending}')
+        show('cycle_adjustment_deferred', pending)
+
+        first = require(service.request('/tick', body={'room': room, 'cycle': 0}))
+        show('cycle_tick_0', first)
+        if sorted(row['segment'] for row in first['started']) != sorted(
+                item['segment'] for item in program['promises']):
+            raise RuntimeError(f'Both promises should start in cycle 0: {first}')
+        completed = {row['segment']: row['pool'] for row in first['completed']}
+        started_pools = {row['segment']: row['pool'] for row in first['started']}
+        if completed != {'cycle-U': started_pools['cycle-U']}:
+            raise RuntimeError(f'The urgent promise must finish on boundary 1: {first}')
+
+        second = require(service.request('/tick', body={'room': room, 'cycle': 1}))
+        show('cycle_tick_1', second)
+        if [row['segment'] for row in second['completed']] != ['cycle-L']:
+            raise RuntimeError(f'The long promise must finish on boundary 2: {second}')
+        resumed = require(service.switch(program['maintenance_switch'], target, room))
+        show('cycle_adjustment_receipt', resumed)
+        if resumed['allocation'] != target:
+            raise RuntimeError(f'The delayed adjustment did not reach its target: {resumed}')
+
+        status, repeat = service.request('/segments', body={'room': room,
+                                                           'segment': 'cycle-L', 'work': 2, 'due': 2})
+        if status != 200 or repeat['status'] != 'promised':
+            raise RuntimeError(f'A finished promise must replay its original answer: {status} {repeat}')
+        show('cycle_promise_replay', repeat)
+        show('cycle_supply', require(service.handover(room)))
+
 
 if __name__ == '__main__':
     main()

@@ -9,14 +9,28 @@ from transfer.store import (
     mark_switch_completed, read_outstanding_step, read_request, record_step, record_step_outcome,
 )
 from work.admission import dispatch_waiting
+from work.cycle import promises_hold
+from work.schedule import PlanTooComplex
 
 
-def choose_next_adjustment(band, current, target):
+def _adjustments(band, current, target):
     for index, pool in enumerate(POOL_NAMES):
         other = current[1 - index]
         candidate = max(band.floor - other, min(band.ceiling - other, target[index]))
         if candidate != current[index]:
-            return pool, candidate
+            yield pool, candidate
+
+
+def choose_next_adjustment(db, room, band, current, target):
+    """Return the next step only when it keeps every unsettled cycle promise feasible."""
+    try:
+        for pool, candidate in _adjustments(band, current, target):
+            alternative = list(current)
+            alternative[POOL_NAMES.index(pool)] = candidate
+            if promises_hold(db, room, tuple(alternative)):
+                return pool, candidate
+    except PlanTooComplex:
+        return None
     return None
 
 
@@ -61,15 +75,16 @@ def advance_switch(runtime, room, switch_id, recover):
                 band = require_open_room(db, room).band
                 if not band.contains(sum(actual)):
                     raise RuntimeError('Current allocation violates the room service band')
-                adjustment = choose_next_adjustment(band, actual, request.target)
+                adjustment = choose_next_adjustment(db, room, band, actual, request.target)
                 if adjustment is None:
-                    raise RuntimeError('No safe adjustment between valid allocations')
+                    # No step preserves every promise; leave the request pending.
+                    return read_switch(db, room, switch_id)
                 step = record_step(db, request, *adjustment)
 
         command = _as_command(step)
         # Never hold the application writer transaction across a delivery or its reply.
         outcome = runtime.send_command(command) if is_new else recover(runtime, command)
-        if outcome is None:
+        if outcome is None or outcome.status == 'deferred':
             with runtime.transaction() as db:
                 return read_switch(db, room, switch_id)
         if outcome.command != command or outcome.status != 'committed':

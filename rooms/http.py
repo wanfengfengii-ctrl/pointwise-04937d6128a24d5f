@@ -22,6 +22,7 @@ from transfer.requests import start_switch
 from transfer.store import active_targets, initialize_switch_store
 from work.admission import dispatch_waiting, submit_segment
 from work.completion import complete_segment
+from work.cycle import advance_cycle, gate_command, promise_segment
 from work.demand import read_demand
 from work.segments import initialize_segments
 
@@ -57,6 +58,9 @@ class ServiceRuntime:
 
     def apply_command(self, command):
         with self.transaction(write=True) as db:
+            deferred = gate_command(self, db, command)
+            if deferred is not None:
+                return deferred
             outcome = submit_quota_command(self.pools[command.pool], command)
             if outcome.status == 'committed':
                 dispatch_waiting(db, self.pools, command.room)
@@ -93,6 +97,12 @@ def create_runtime(directory, *, capacities=None):
 def _require_fields(data, *names):
     if set(data) != set(names):
         raise RuleError(400, 'invalid_fields', 'Expected fields: ' + ', '.join(names))
+
+
+def _require_fields_subset(data, required, optional):
+    if not set(required) <= set(data) or set(data) - set(required) - set(optional):
+        raise RuleError(400, 'invalid_fields',
+                        'Expected fields: ' + ', '.join(required + optional))
 
 
 def _identifier(data, field):
@@ -154,11 +164,20 @@ class LiveCaptionHandler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         data = self._read_json()
         if path == '/rooms':
-            _require_fields(data, 'room', 'floor', 'ceiling', 'initial')
-            result = open_room(runtime, _identifier(data, 'room'), data['floor'], data['ceiling'], data['initial'])
+            required = ('room', 'floor', 'ceiling', 'initial')
+            optional = ('cycle_work',)
+            _require_fields_subset(data, required, optional)
+            result = open_room(runtime, _identifier(data, 'room'), data['floor'], data['ceiling'],
+                               data['initial'], data.get('cycle_work'))
             return (200 if result.status == 'open' else 202), result.as_dict()
         if path == '/segments':
-            _require_fields(data, 'room', 'segment', 'work')
+            required = ('room', 'segment', 'work')
+            optional = ('due',)
+            _require_fields_subset(data, required, optional)
+            if 'due' in data:
+                result = promise_segment(runtime, _identifier(data, 'room'),
+                                         _identifier(data, 'segment'), data['work'], data['due'])
+                return (200 if result['status'] == 'promised' else 202), result
             with runtime.transaction(write=True) as db:
                 result = submit_segment(db, runtime.pools, _identifier(data, 'room'),
                                         _identifier(data, 'segment'), data['work'])
@@ -168,6 +187,10 @@ class LiveCaptionHandler(BaseHTTPRequestHandler):
             with runtime.transaction(write=True) as db:
                 result = complete_segment(db, runtime.pools, _identifier(data, 'segment'), _pool_name(data))
             return 200, result.as_dict()
+        if path == '/tick':
+            _require_fields(data, 'room', 'cycle')
+            result = advance_cycle(runtime, _identifier(data, 'room'), data['cycle'])
+            return 200, result
         if path == '/switches':
             _require_fields(data, 'room', 'switch_id', 'target')
             result = start_switch(runtime, _identifier(data, 'room'), _identifier(data, 'switch_id'), data['target'])
